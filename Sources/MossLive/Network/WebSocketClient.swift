@@ -56,18 +56,21 @@ actor WebSocketClient {
         case failed(String)
     }
 
-    private nonisolated let spool = DiskAudioSpool()
+    private nonisolated let spool: DiskAudioSpool
     private let ingressSignals: AsyncStream<IngressSignal>
     private nonisolated let ingressContinuation: AsyncStream<IngressSignal>.Continuation
     private var audioSender: Task<Void, Never>?
     private var spoolID = UUID()
+    private var isDrainingAudio = false
+    private var audioDrainWaiters: [CheckedContinuation<Void, Never>] = []
 
     // Offline-safety tuning for the disk-backed send backlog.
     private static let pacingThresholdFrames = 250 // >5 s unsent ⇒ we're catching up
     private static let pacingBurst = 8 // send this many, then sleep ⇒ ~8× real time
     private static let pacingSleep = Duration.milliseconds(20)
 
-    init() {
+    init(spool: DiskAudioSpool = DiskAudioSpool()) {
+        self.spool = spool
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false
         config.timeoutIntervalForRequest = 10
@@ -185,11 +188,13 @@ actor WebSocketClient {
     /// Send one frame if connected. Returns false when the socket is down (the
     /// caller keeps the frame buffered) or the send failed. Kept on the actor so
     /// the socket never crosses an isolation boundary.
-    private func trySendFrame(_ data: Data) async -> Bool {
-        guard handshakeComplete, let task, task.state == .running else { return false }
+    private func trySendFrame(_ data: Data, on task: URLSessionWebSocketTask) async -> Bool {
+        guard self.task === task, handshakeComplete, task.state == .running else { return false }
         do {
             try await task.send(.data(data))
-            return true
+            // A reconnect may have replaced the socket and its sequence space
+            // while this send was suspended. Do not advance the new FIFO.
+            return self.task === task
         } catch {
             return false // receive loop notices and reconnects; frame stays buffered
         }
@@ -225,9 +230,29 @@ actor WebSocketClient {
     }
 
     private func drainSpool() async {
-        guard let task, task.state == .running else { return }
+        guard let task, handshakeComplete, task.state == .running else { return }
+        await drainSpool { frame in await self.trySendFrame(frame, on: task) }
+    }
+
+    /// The actor can re-enter while a transport send is suspended. The stop
+    /// path and ingress sender must not peek or acknowledge the same frame.
+    /// Wait, rather than returning, so STOP cannot overtake the current send.
+    func drainSpool(sending send: @Sendable (Data) async -> Bool) async {
+        while isDrainingAudio {
+            await withCheckedContinuation { audioDrainWaiters.append($0) }
+        }
+        isDrainingAudio = true
+        defer {
+            isDrainingAudio = false
+            let waiters = audioDrainWaiters
+            audioDrainWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
+
         var burst = 0
-        while task.state == .running {
+        while true {
             let frame: Data
             do {
                 guard let next = try spool.peek() else { break }
@@ -243,7 +268,7 @@ actor WebSocketClient {
                 )
                 break
             }
-            guard await trySendFrame(frame) else { break }
+            guard await send(frame) else { break }
             spool.acknowledge(frame)
             if spool.status().pendingFrames > Self.pacingThresholdFrames {
                 burst += 1
