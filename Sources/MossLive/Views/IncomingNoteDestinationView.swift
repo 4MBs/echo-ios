@@ -6,7 +6,8 @@ struct IncomingNoteDestinationView: View {
     let coordinator: IncomingNoteImportCoordinator
 
     @Environment(\.dismiss) private var dismiss
-    @State private var lessons: [BackendAPI.LessonInfo] = []
+    @State private var archive = LessonSearchIndex()
+    @State private var searchText = ""
     @State private var loading = true
     @State private var loadError: Error?
     @State private var player = LessonAudioPlayer()
@@ -22,7 +23,7 @@ struct IncomingNoteDestinationView: View {
                             ProgressView("Stunden werden geladen…")
                         } else if let loadError {
                             ErrorState(loadError) { await load() }
-                        } else if lessons.isEmpty {
+                        } else if archive.lessons.isEmpty {
                             ContentUnavailableView(
                                 "Noch keine Stunde vorhanden",
                                 systemImage: "clock.badge.questionmark",
@@ -37,12 +38,14 @@ struct IncomingNoteDestinationView: View {
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Abbrechen") { dismiss() }
+                                .disabled(isImporting)
                         }
                     }
                 }
                 .task { await load() }
             }
         }
+        .interactiveDismissDisabled(isImporting)
         .alert("Import nicht möglich", isPresented: failurePresented) {
             Button("OK", role: .cancel) { coordinator.dismissStatus() }
         } message: {
@@ -59,34 +62,24 @@ struct IncomingNoteDestinationView: View {
                 Text("Geteilte Datei")
             }
 
-            Section("Zur Stunde hinzufügen") {
-                ForEach(lessons) { lesson in
-                    Button {
-                        coordinator.importIntoSelectedLesson(lesson, item: item, api: api)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 8) {
-                                if let subject = lesson.displaySubject {
-                                    Text(subject)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(Theme.accent)
-                                }
-                                Text(lesson.displayTitle)
-                                    .font(.headline)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(2)
-                            }
-                            Text(lesson.startedAt.formatted(date: .abbreviated, time: .shortened))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+            let matches = archive.results(for: LessonSearchQuery(searchText))
+            if matches.isEmpty {
+                ContentUnavailableView.search(text: searchText)
+            } else {
+                Section("Zur Stunde hinzufügen") {
+                    ForEach(matches) { lesson in
+                        Button {
+                            coordinator.importIntoSelectedLesson(lesson, item: item, api: api)
+                        } label: {
+                            LessonSearchRow(lesson: lesson)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 3)
+                        .disabled(isImporting)
                     }
-                    .disabled(isImporting)
                 }
             }
         }
+        .searchable(text: $searchText, prompt: "Fach oder Stunde suchen")
+        .scrollDismissesKeyboard(.interactively)
         .overlay {
             if isImporting {
                 ProgressView("Dokument wird importiert…")
@@ -114,7 +107,8 @@ struct IncomingNoteDestinationView: View {
         loading = true
         loadError = nil
         do {
-            lessons = try await api.listLessons().sorted { $0.startedAt > $1.startedAt }
+            let lessons = try await api.listLessons()
+            archive = LessonSearchIndex(lessons)
         } catch {
             loadError = error
         }
