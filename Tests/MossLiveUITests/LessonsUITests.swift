@@ -31,6 +31,19 @@ final class LessonsUITests: EchoUITestCase {
         rotateAndCapture("lesson-detail")
     }
 
+    func testSearchOpensAnIndividualRecordingWithoutOpeningItsFolder() {
+        launch(tab: "stunden")
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("A12 Wirkung")
+        let match = app.buttons["search.lesson.lesson-1"]
+        XCTAssertTrue(match.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["search.lesson.lesson-2"].exists)
+        tap(match)
+        tapToolbarAction("Transkriptoptionen")
+        XCTAssertTrue(app.buttons["Transkript bearbeiten"].waitForExistence(timeout: 4))
+    }
+
     /// The shelf has to look like a shelf. `aspectRatio(_:contentMode: .fit)`
     /// resolves a folder's height from what is inside it and then scales the
     /// width to match, so before the tile reserved its lines, a subject whose

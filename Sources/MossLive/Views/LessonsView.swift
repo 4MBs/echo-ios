@@ -13,7 +13,7 @@ import SwiftUI
 struct LessonsView: View {
     @Environment(AppModel.self) private var model
 
-    @State private var lessons: [BackendAPI.LessonInfo] = []
+    @State private var archive = LessonSearchIndex()
     @State private var catalogue: [BackendAPI.SubjectInfo] = []
     @State private var loading = true
     @State private var loadError: Error?
@@ -63,40 +63,12 @@ struct LessonsView: View {
     /// The grid's folders: every subject of the school year, plus any subject
     /// only the archive still remembers, plus Sonstige.
     private var folders: [SubjectFolder] {
-        let query = searchText.trimmingCharacters(in: .whitespaces)
-        let matching = query.isEmpty ? lessons : lessons.filter { $0.matches(query) }
-
-        var filed: [String: [BackendAPI.LessonInfo]] = [:]
-        var unfiled: [BackendAPI.LessonInfo] = []
-        for lesson in matching {
-            let subject = (lesson.subject ?? "").trimmingCharacters(in: .whitespaces)
-            if subject.isEmpty {
-                unfiled.append(lesson)
-            } else {
-                filed[subject, default: []].append(lesson)
-            }
-        }
-
-        // A search narrows the grid to folders that answer it — either by name,
-        // or by holding a recording that does.
-        var names = Set(filed.keys)
-        if query.isEmpty {
-            names.formUnion(catalogue.map(\.name))
-        } else {
-            names.formUnion(catalogue.map(\.name).filter { $0.localizedCaseInsensitiveContains(query) })
-        }
-
+        let names = Set(catalogue.map(\.name)).union(archive.bySubject.keys.filter { !$0.isEmpty })
         var out = names.map { name in
-            SubjectFolder(name: name, lessons: (filed[name] ?? []).sortedNewestFirst, isOther: false)
+            SubjectFolder(name: name, lessons: archive.bySubject[name] ?? [], isOther: false)
         }
         out.sort(by: sort.areInOrder)
-
-        let wantsOther = query.isEmpty
-            || !unfiled.isEmpty
-            || otherSubjectName.localizedCaseInsensitiveContains(query)
-        if wantsOther {
-            out.append(SubjectFolder(name: otherSubjectName, lessons: unfiled.sortedNewestFirst, isOther: true))
-        }
+        out.append(SubjectFolder(name: otherSubjectName, lessons: archive.bySubject[""] ?? [], isOther: true))
         return out
     }
 
@@ -107,10 +79,10 @@ struct LessonsView: View {
         if loading {
             ProgressView("Lade Stunden…")
                 .groupedScreen()
-        } else if lessons.isEmpty, catalogue.isEmpty, let loadError {
+        } else if archive.lessons.isEmpty, let loadError {
             ErrorState(loadError) { await load() }
                 .groupedScreen()
-        } else if lessons.isEmpty, catalogue.isEmpty {
+        } else if archive.lessons.isEmpty, catalogue.isEmpty {
             ContentUnavailableView {
                 Label("Noch keine Stunden", systemImage: "folder")
             } description: {
@@ -120,11 +92,59 @@ struct LessonsView: View {
                 )
             }
             .groupedScreen()
-        } else if folders.isEmpty {
+        } else {
+            let query = LessonSearchQuery(searchText)
+            if query.isEmpty {
+                grid
+            } else {
+                searchResults(for: query)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func searchResults(for query: LessonSearchQuery) -> some View {
+        let subjects = folders.filter { query.matches($0.name) }
+        let recordings = archive.results(for: query)
+        if subjects.isEmpty, recordings.isEmpty {
             ContentUnavailableView.search(text: searchText)
                 .groupedScreen()
         } else {
-            grid
+            List {
+                if !subjects.isEmpty {
+                    Section("Fächer") {
+                        ForEach(subjects) { folder in
+                            folderAction(folder) {
+                                Label {
+                                    VStack(alignment: .leading) {
+                                        Text(folder.name).foregroundStyle(.primary)
+                                        Text(lessonCountText(folder.lessons.count))
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                } icon: {
+                                    Image(systemName: "folder").foregroundStyle(subjectStyle(for: folder.name).color)
+                                }
+                            }
+                            .accessibilityIdentifier("search.folder." + folder.id)
+                        }
+                    }
+                }
+                if !recordings.isEmpty {
+                    Section("Aufnahmen") {
+                        ForEach(recordings) { lesson in
+                            NavigationLink {
+                                LessonDetailView(api: api, info: lesson)
+                            } label: {
+                                LessonSearchRow(lesson: lesson)
+                            }
+                            .accessibilityIdentifier("search.lesson." + lesson.id)
+                        }
+                    }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable { await load() }
         }
     }
 
@@ -149,25 +169,23 @@ struct LessonsView: View {
     /// A link when the folder has something in it, a button that says so when it
     /// does not. An empty folder is drawn because the subject exists, but
     /// opening it would land on a screen with one sentence on it.
-    @ViewBuilder
     private func folderCard(_ folder: SubjectFolder) -> some View {
-        if folder.lessons.isEmpty {
-            Button {
-                emptySubject = folder.name
-            } label: {
-                tile(folder)
-            }
+        folderAction(folder) { tile(folder) }
             .buttonStyle(PressableCardStyle())
-            .accessibilityHint("Noch keine Aufnahmen")
             .accessibilityIdentifier(Self.folderIdentifier)
+    }
+
+    @ViewBuilder
+    private func folderAction(_ folder: SubjectFolder, @ViewBuilder label: () -> some View) -> some View {
+        if folder.lessons.isEmpty {
+            Button { emptySubject = folder.name } label: { label() }
+                .accessibilityHint("Noch keine Aufnahmen")
         } else {
             NavigationLink {
                 SubjectView(api: api, folder: folder, catalogue: catalogue) { await load() }
             } label: {
-                tile(folder)
+                label()
             }
-            .buttonStyle(PressableCardStyle())
-            .accessibilityIdentifier(Self.folderIdentifier)
         }
     }
 
@@ -199,9 +217,9 @@ struct LessonsView: View {
     // MARK: - Loading
 
     private func load() async {
-        if lessons.isEmpty,
+        if archive.lessons.isEmpty,
            let cached = OfflineCache.load([BackendAPI.LessonInfo].self, key: OfflineCache.Key.lessons) {
-            lessons = cached
+            archive = LessonSearchIndex(cached)
         }
         if catalogue.isEmpty,
            let cached = OfflineCache.load(
@@ -210,21 +228,21 @@ struct LessonsView: View {
            ) {
             catalogue = cached
         }
-        loading = lessons.isEmpty && catalogue.isEmpty
+        loading = archive.lessons.isEmpty && catalogue.isEmpty
         loadError = nil
 
         async let recorded = api.listLessons()
         async let subjects = api.timetableSubjects()
 
         do {
-            let archive = try await recorded
-            let usable = archive.filter { $0.segmentCount > 0 }
-            lessons = usable
+            let fresh = try await recorded
+            let usable = fresh.filter { $0.segmentCount > 0 }
+            archive = LessonSearchIndex(usable)
             OfflineCache.save(usable, as: OfflineCache.Key.lessons)
         } catch {
             // The archive is a list of what was recorded on this iPad. Keeping
             // it readable without the server is the whole point of storing it.
-            if lessons.isEmpty { loadError = error }
+            if archive.lessons.isEmpty { loadError = error }
         }
         // The catalogue is the nicety, not the archive: a server with no
         // timetable connected — or one too old to know the endpoint — simply
@@ -264,7 +282,8 @@ extension LessonsView.FolderSort {
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         case .recent:
             switch (lhs.latest, rhs.latest) {
-            case let (left?, right?): return left > right
+            case let (left?, right?) where left != right: return left > right
+            case (_?, _?): return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
             case (nil, _?): return false
             case (_?, nil): return true
             case (nil, nil): return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
@@ -275,19 +294,6 @@ extension LessonsView.FolderSort {
             }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
-    }
-}
-
-extension BackendAPI.LessonInfo {
-    /// Free-text match over everything a lesson is named by.
-    func matches(_ query: String) -> Bool {
-        displayTitle.localizedCaseInsensitiveContains(query)
-            || (topic ?? "").localizedCaseInsensitiveContains(query)
-            || (summaryExcerpt ?? "").localizedCaseInsensitiveContains(query)
-            || (title ?? "").localizedCaseInsensitiveContains(query)
-            || (subject ?? "").localizedCaseInsensitiveContains(query)
-            || (teacher ?? "").localizedCaseInsensitiveContains(query)
-            || (room ?? "").localizedCaseInsensitiveContains(query)
     }
 }
 

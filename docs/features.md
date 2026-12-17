@@ -62,6 +62,13 @@ an empty archive still looks like your own timetable. **Sonstige** collects
 whatever was recorded while no lesson was running — the holidays, an evening, a
 free period — and is the one folder the timetable cannot supply.
 
+Search keeps **Fächer** and **Aufnahmen** separate: a matching subject opens
+its complete folder, while tapping a recording opens the lesson directly.
+Combine words from its title, subject, summary excerpt, teacher, room or local
+date (for example, `Mathe Wirkung`). Word order, case and accents need not
+match. Results are newest first and use only already-loaded archive metadata;
+search does not send queries to the server or download transcripts.
+
 Open a folder and the subject's recordings are there, headed by the two figures
 a subject adds up to — how long it has been recorded for in total, and how much
 of that was this week. Every row leads with **what the lesson was about**: a
@@ -113,7 +120,8 @@ Goodnotes, Notability, Photos or Files to **Echo** and the main app opens
 immediately. During a recording the document is attached to that running lesson
 automatically. Without a recording, Echo shows the recorded lessons newest first
 and asks for the destination, including each lesson's subject, AI-generated
-title and date. A failed import stays in the App Group inbox and can still be
+title and date. The same search can narrow a long list without losing track of
+the shared filename. A failed import stays in the App Group inbox and can still be
 selected later under **Unterrichtsnotizen**.
 
 LiveContainer 3.8.5 cannot register a guest app's embedded Share Extension. Use
