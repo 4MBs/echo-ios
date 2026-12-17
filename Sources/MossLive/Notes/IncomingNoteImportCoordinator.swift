@@ -9,7 +9,7 @@ final class IncomingNoteImportCoordinator {
         case waiting(String)
         case importing(String)
         case success(String)
-        case failure(PendingNoteImports.Item?, String)
+        case failure(FailedNoteImport?, String)
 
         var message: String? {
             switch self {
@@ -19,6 +19,11 @@ final class IncomingNoteImportCoordinator {
             case .success: "Datei hinzugefügt"
             case .failure(_, let message): message
             }
+        }
+
+        var canRetry: Bool {
+            if case .failure(.some, _) = self { return true }
+            return false
         }
 
         var isFailure: Bool {
@@ -69,7 +74,7 @@ final class IncomingNoteImportCoordinator {
             presentDestination(for: item, model: model)
         } else if let sessionID = model.sessionId {
             waitingItem = nil
-            importIntoActiveRecording(item, sessionID: sessionID, api: model.api)
+            importIntoKnownLesson(item, sessionID: sessionID, api: model.api)
         }
     }
 
@@ -85,8 +90,16 @@ final class IncomingNoteImportCoordinator {
     }
 
     func retry(model: AppModel) {
-        guard case .failure(let item?, _) = status else { return }
-        route(item, model: model)
+        guard case .failure(let attempt?, _) = status else { return }
+        let api = model.api
+        switch attempt.destination(using: api) {
+        case .originalLesson(let id):
+            importIntoKnownLesson(attempt.item, sessionID: id, api: api)
+        case .chooseLesson:
+            // Even when another recording is live, a changed endpoint needs
+            // an explicit choice. Merely opening the picker sends no notes.
+            presentDestination(for: attempt.item, model: model)
+        }
     }
 
     func dismissStatus() {
@@ -103,7 +116,7 @@ final class IncomingNoteImportCoordinator {
     private func route(_ item: PendingNoteImports.Item, model: AppModel) {
         if model.recordingStartedAt != nil {
             if let sessionID = model.sessionId {
-                importIntoActiveRecording(item, sessionID: sessionID, api: model.api)
+                importIntoKnownLesson(item, sessionID: sessionID, api: model.api)
             } else {
                 waitingItem = item
                 status = .waiting(item.filename)
@@ -120,7 +133,7 @@ final class IncomingNoteImportCoordinator {
         model.selectedTab = .stunden
     }
 
-    private func importIntoActiveRecording(
+    private func importIntoKnownLesson(
         _ item: PendingNoteImports.Item,
         sessionID: String,
         api: BackendAPI
@@ -136,8 +149,9 @@ final class IncomingNoteImportCoordinator {
         api: BackendAPI,
         completion: @escaping @MainActor () -> Void
     ) {
+        let attempt = FailedNoteImport(item: item, sessionID: sessionID, api: api)
         guard importTask == nil else {
-            status = .failure(item, "Ein anderes Dokument wird gerade importiert. Versuche es gleich erneut.")
+            status = .failure(attempt, "Ein anderes Dokument wird gerade importiert. Versuche es gleich erneut.")
             return
         }
         statusDismissTask?.cancel()
@@ -156,7 +170,7 @@ final class IncomingNoteImportCoordinator {
                 PendingNoteImports.remove(item)
                 completion()
             } catch {
-                self?.status = .failure(item, error.localizedDescription)
+                self?.status = .failure(attempt, error.localizedDescription)
             }
         }
     }

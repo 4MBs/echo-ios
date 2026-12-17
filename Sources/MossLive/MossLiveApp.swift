@@ -156,7 +156,7 @@ struct MainTabView: View {
                 IncomingNoteImportBanner(
                     message: message,
                     isError: noteImportCoordinator.status.isFailure,
-                    retry: { noteImportCoordinator.retry(model: model) },
+                    retry: noteImportCoordinator.status.canRetry ? { noteImportCoordinator.retry(model: model) } : nil,
                     dismiss: noteImportCoordinator.dismissStatus
                 )
                 .frame(maxWidth: 300)
@@ -233,7 +233,7 @@ struct MainTabView: View {
 private struct IncomingNoteImportBanner: View {
     let message: String
     let isError: Bool
-    let retry: () -> Void
+    let retry: (() -> Void)?
     let dismiss: () -> Void
 
     var body: some View {
@@ -244,7 +244,7 @@ private struct IncomingNoteImportBanner: View {
                 .font(.footnote)
                 .lineLimit(2)
             Spacer(minLength: 8)
-            if isError {
+            if let retry {
                 Button("Erneut", action: retry)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
